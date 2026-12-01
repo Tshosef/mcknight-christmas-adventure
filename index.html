@@ -173,8 +173,11 @@
   /* Kamerafahrt */
   #cam{transition:transform 1.5s cubic-bezier(.6,0,.25,1);transform-origin:0 0}
   body.zoomed{overflow:hidden;touch-action:none}
+  #cam{will-change:transform;-webkit-user-select:none;user-select:none}
+  #cam img{-webkit-user-drag:none;user-drag:none}
+  body.zoomed .wall{filter:none}
   body.zoomed #cam{cursor:grab}
-  body.dragging #cam{transition:none!important;cursor:grabbing}
+  body.gesture #cam{transition:none!important;cursor:grabbing}
   h1,.tagline{transition:opacity .8s .4s}
   body.zoomed h1,body.zoomed .tagline{opacity:0;transition:opacity .6s}
   .sky{transition:transform 1.6s cubic-bezier(.6,0,.25,1)}
@@ -487,28 +490,66 @@ function tap(day){
   userActed = true;
   const f = frames[day];
   if (busy || document.body.classList.contains("zoomed")) return;
-  if (f.classList.contains("open")) return pinched() ? null : zoomTo(f, () => showZoomUI(day));
+  if (f.classList.contains("open")) return zoomTo(f, () => showZoomUI(day));
   if (!isUnlocked(day)) return locked(day);
   if (preview || hasMaster()) return openDoor(day);
   showNote("🎁", "Scanne zuerst den QR-Code von deiner Karte – dann öffnen sich die Türchen.", "");
 }
 
-/* ---------- Im Zoom mit Finger/Maus verschieben ---------- */
-let drag = null, dragMoved = false;
+/* ---------- Nahansicht: verschieben (1 Finger/Maus) und zoomen (2 Finger/Mausrad) ---------- */
+const pts = new Map(); let g = null, moved = false, raf = 0;
+const render = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; setCam(); placeBack(); }); };
+function gStart(){
+  const p = [...pts.values()];
+  const c = p.length > 1 ? { x: (p[0].x + p[1].x)/2, y: (p[0].y + p[1].y)/2 } : p[0];
+  g = { c, d: p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0, tx: cam_.tx, ty: cam_.ty, s: cam_.s };
+}
+function zoomAt(cx, cy, s1, base){                  // Punkt unter den Fingern bleibt stehen
+  const kx = cx - cam_.bx, ky = cy - cam_.by, f = s1 / base.s;
+  cam_.tx = kx - f * (kx - base.tx); cam_.ty = ky - f * (ky - base.ty); cam_.s = s1;
+}
+const zoomedNow = () => document.body.classList.contains("zoomed") && cam_ && !busy;
 document.addEventListener("pointerdown", e => {
-  if (!document.body.classList.contains("zoomed") || busy || !cam_ || e.target.closest("#zBack") || e.target.closest("#overlay")) return;
-  drag = { x: e.clientX, y: e.clientY, tx: cam_.tx, ty: cam_.ty, id: e.pointerId }; dragMoved = false;
+  if (!zoomedNow() || e.target.closest("#zBack") || e.target.closest("#overlay")) return;
+  if (e.pointerType === "mouse") e.preventDefault();  // kein Bild-Ziehen des Browsers
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pts.size === 1) moved = false;
+  gStart();
 });
 document.addEventListener("pointermove", e => {
-  if (!drag || e.pointerId !== drag.id) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (!dragMoved && Math.hypot(dx, dy) < 8) return;
-  dragMoved = true; document.body.classList.add("dragging");
-  cam_.tx = drag.tx + dx; cam_.ty = drag.ty + dy; setCam(); placeBack();
+  if (!g || !pts.has(e.pointerId)) return;
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const p = [...pts.values()];
+  const c = p.length > 1 ? { x: (p[0].x + p[1].x)/2, y: (p[0].y + p[1].y)/2 } : p[0];
+  if (!moved && Math.hypot(c.x - g.c.x, c.y - g.c.y) < 8 && p.length < 2) return;
+  moved = true; document.body.classList.add("gesture");
+  const base = { tx: g.tx + (c.x - g.c.x), ty: g.ty + (c.y - g.c.y), s: g.s };
+  if (p.length > 1 && g.d){
+    const s1 = Math.max(.6, Math.min(cam_.s0 * 3, g.s * Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) / g.d));
+    zoomAt(c.x, c.y, s1, base);
+  } else { cam_.tx = base.tx; cam_.ty = base.ty; }
+  render();
 });
-const endDrag = () => { if (!drag) return; drag = null; document.body.classList.remove("dragging"); if (dragMoved) setTimeout(() => dragMoved = false, 50); };
-document.addEventListener("pointerup", endDrag); document.addEventListener("pointercancel", endDrag);
-document.addEventListener("click", e => { if (dragMoved){ e.stopPropagation(); e.preventDefault(); } }, true);  // Ziehen ist kein Tippen
+function gEnd(e){
+  if (!pts.has(e.pointerId)) return;
+  pts.delete(e.pointerId);
+  if (pts.size) return gStart();                     // ein Finger bleibt liegen -> weiter verschieben
+  g = null; document.body.classList.remove("gesture");
+  if (moved){ setTimeout(() => moved = false, 50); if (cam_ && cam_.s < Math.max(1.3, cam_.s0 * .45)) zoomOut(); }   // weit genug herausgezoomt -> Gesamtansicht
+}
+document.addEventListener("dragstart", e => { if (e.target.closest && e.target.closest("#cam")) e.preventDefault(); });
+document.addEventListener("pointerup", gEnd); document.addEventListener("pointercancel", gEnd);
+document.addEventListener("click", e => { if (moved){ e.stopPropagation(); e.preventDefault(); } }, true);   // Wischen ist kein Tippen
+addEventListener("wheel", e => {                      // PC: Mausrad zoomt in der Nahansicht
+  if (!zoomedNow()) return;
+  e.preventDefault();
+  const s1 = Math.max(.6, Math.min(cam_.s0 * 3, cam_.s * Math.exp(-e.deltaY * .0015)));
+  zoomAt(e.clientX, e.clientY, s1, { tx: cam_.tx, ty: cam_.ty, s: cam_.s });
+  document.body.classList.add("gesture"); render();
+  clearTimeout(wheelT); wheelT = setTimeout(() => { document.body.classList.remove("gesture"); if (cam_ && cam_.s < Math.max(1.3, cam_.s0 * .45)) zoomOut(); }, 250);
+}, {passive:false});
+let wheelT = 0;
+if (window.visualViewport) visualViewport.addEventListener("resize", placeBack);
 
 /* ---------- Fingerzoom erkennen ---------- */
 const pinched = () => !!(window.visualViewport && visualViewport.scale > 1.05);
@@ -517,14 +558,21 @@ const pinched = () => !!(window.visualViewport && visualViewport.scale > 1.05);
 let busy = false;
 /* Kamera-Position (zum Verschieben mit dem Finger) */
 let cam_ = null;
+function vis(){                                       // sichtbarer Bereich (berücksichtigt Fingerzoom)
+  const vv = window.visualViewport;
+  return vv ? { x: vv.offsetLeft, y: vv.offsetTop, w: vv.width, h: vv.height } : { x: 0, y: 0, w: innerWidth, h: innerHeight };
+}
 function setCam(){ if (cam_) $("cam").style.transform = `translate(${cam_.tx}px, ${cam_.ty}px) scale(${cam_.s})`; }
 function placeBack(){                                 // Zurück-Knopf direkt unter dem Türchen
   const f = document.querySelector(".frame.focus"), b = $("zBack");
   if (!f || !$("zoomUI").classList.contains("show")) return;
   const r = f.getBoundingClientRect(), bh = b.offsetHeight || 42, m = 12;
-  let x = r.left + r.width/2, y = r.bottom + 14;
-  x = Math.max(b.offsetWidth/2 + m, Math.min(innerWidth - b.offsetWidth/2 - m, x));
-  y = Math.max(m, Math.min(innerHeight - bh - m, y));
+  const v = vis(), k = window.visualViewport ? 1 / visualViewport.scale : 1;
+  b.style.transform = `translateX(-50%) scale(${k})`; b.style.transformOrigin = "50% 0";
+  const bw = b.offsetWidth * k;
+  let x = r.left + r.width/2, y = r.bottom + 14 * k;
+  x = Math.max(v.x + bw/2 + m*k, Math.min(v.x + v.w - bw/2 - m*k, x));
+  y = Math.max(v.y + m*k, Math.min(v.y + v.h - bh*k - m*k, y));
   b.style.left = x + "px"; b.style.top = y + "px";
 }
 addEventListener("resize", placeBack);
@@ -532,11 +580,11 @@ function zoomTo(f, done){
   busy = true;
   const cam = $("cam");
   const go = () => {
-    const r = f.getBoundingClientRect(), c = cam.getBoundingClientRect();
+    const r = f.getBoundingClientRect(), c = cam.getBoundingClientRect(), v = vis();
     const cx = r.left + r.width/2, cy = r.top + r.height/2;
-    const S = Math.min(innerWidth * .6 / r.width, innerHeight * .52 / r.height);
+    const S = Math.min(v.w * .6 / r.width, v.h * .52 / r.height);
     cam.style.transformOrigin = `${cx - c.left}px ${cy - c.top}px`;
-    cam_ = { tx: innerWidth/2 - cx, ty: innerHeight/2 - cy - innerHeight*.06, s: S };
+    cam_ = { tx: v.x + v.w/2 - cx, ty: v.y + v.h/2 - cy - v.h*.06, s: S, s0: S, bx: cx, by: cy };
     setCam();
     document.body.classList.add("zoomed"); f.classList.add("focus");
     if (content[+f.getAttribute("aria-label").replace(/\D/g,"")]) f.querySelector(".print img").src = photoFor(+f.getAttribute("aria-label").replace(/\D/g,""), true);
@@ -591,7 +639,6 @@ function openInPlace(day){                           // bei Fingerzoom: ohne Kam
 }
 function openDoor(day){
   if (busy || document.body.classList.contains("zoomed")) return;
-  if (pinched()) return openInPlace(day);
   const f = frames[day];
   if (f.classList.contains("open")) return zoomTo(f, () => showZoomUI(day));
   applyContent(day);
