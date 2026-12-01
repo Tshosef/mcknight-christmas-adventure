@@ -173,7 +173,8 @@
   /* Kamerafahrt */
   #cam{transition:transform 1.5s cubic-bezier(.6,0,.25,1);transform-origin:0 0}
   body.zoomed{overflow:hidden;touch-action:none}
-  #cam{will-change:transform;-webkit-user-select:none;user-select:none}
+  #cam{-webkit-user-select:none;user-select:none}
+  body.gesture #cam{will-change:transform}   /* nur während der Geste – danach zeichnet der Browser wieder gestochen scharf */
   #cam img{-webkit-user-drag:none;user-drag:none}
   body.zoomed .wall{filter:none}
   body.zoomed #cam{cursor:grab}
